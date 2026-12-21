@@ -7,7 +7,7 @@ var embeddedModule []byte
 
 // moduleSHA256 is the SHA-256 of unbound.wasm. It is updated by
 // `make module` and checked by TestEmbeddedModuleHash.
-const moduleSHA256 = "25788d88431cb95a1c9fe519b3c1299491076d7c0c0bd0b62453cf1728a4253b"
+const moduleSHA256 = "7cf8b7ccfa707a28f6dc387d96b1612b6a8252490a2aeaa0531063d104381af2"
 
 // defaultCanonicalConfig is the resolver configuration, applied line by line
 // through ub_ctx_set_option. It matches Let's Encrypt's Unbound configuration
