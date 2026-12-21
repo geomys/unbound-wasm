@@ -47,21 +47,22 @@ type replayHooks interface {
 }
 
 type instanceState struct {
-	log        *slog.Logger
-	mod        api.Module
-	replay     replayHooks
-	events     chan hostEvent
-	done       chan struct{}
-	once       sync.Once
-	err        error // shutdown cause, set before done is closed; nil on ordinary close
-	guestMu    sync.Mutex
-	modDead    bool // set under guestMu once the module is closed
-	socketsMu  sync.Mutex
-	sockets    map[int32]*hostSocket
-	nextSocket int32
-	timersMu   sync.Mutex
-	timers     map[uint64]*time.Timer
-	nextTimer  atomic.Uint64
+	log         *slog.Logger
+	mod         api.Module
+	replay      replayHooks
+	events      chan hostEvent
+	done        chan struct{}
+	once        sync.Once
+	err         error // shutdown cause, set before done is closed; nil on ordinary close
+	guestMu     sync.Mutex
+	modDead     bool         // set under guestMu once the module is closed
+	queuedBytes atomic.Int64 // total receive queue charges across all sockets
+	socketsMu   sync.Mutex
+	sockets     map[int32]*hostSocket
+	nextSocket  int32
+	timersMu    sync.Mutex
+	timers      map[uint64]*time.Timer
+	nextTimer   atomic.Uint64
 }
 
 // guest runs fn holding the lock that closeModule takes before closing the

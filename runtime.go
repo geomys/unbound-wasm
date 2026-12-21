@@ -714,7 +714,8 @@ func (i *Instance) kill(err error) error {
 // timers, and frees its sandbox memory. It is idempotent, and after Close all
 // methods return [ErrClosed]. A Close concurrent with a Resolve waits for the
 // guest call in flight, if any, before freeing the sandbox memory; guest
-// calls always return promptly, because no host import blocks.
+// calls are serialized with teardown. Close shuts sockets first to interrupt
+// pending network writes.
 func (i *Instance) Close(ctx context.Context) error {
 	if i == nil || !i.closed.CompareAndSwap(false, true) {
 		return nil

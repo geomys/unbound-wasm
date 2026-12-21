@@ -20,7 +20,9 @@ inst, err := rt.NewInstance(ctx)
 if err != nil { /* handle */ }
 defer inst.Close(ctx)
 
-result, err := inst.Resolve(ctx, "example.com.", unbound.TypeA)
+queryCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+defer cancel()
+result, err := inst.Resolve(queryCtx, "example.com.", unbound.TypeA)
 ```
 
 `Instance.ResolveAll` resolves a batch of related queries — such as one
@@ -37,13 +39,16 @@ checked by tests.
 
 ## Build
 
-Requirements: Docker, Go 1.25+, and Make.
+Requirements: Docker, Go 1.26+, and Make.
 
 ```sh
 make module        # pinned container build of unbound.wasm
 make module-check  # embedded module matches its pinned hash
 go test ./...
 go vet ./...
+go test -bench=Resolver -benchmem -run=^$ .
+# Opt-in live tests (contacts public DNS servers):
+go test -tags=live -run=^TestLiveDNSSEC$ -count=1 .
 ```
 
 `make module-local WASI_SDK=/opt/wasi-sdk` is available for development.
@@ -57,6 +62,13 @@ validation lifetime. A memory-safety failure can corrupt only that instance.
 
 The design does not defend against a malicious host, or denial of service within
 configured time/memory limits.
+Use a deadline for each resolution and bound the number of active instances.
+`MemoryLimit` covers guest linear memory, not host buffers, sockets or goroutines.
+The host budgets 8 MiB per instance for queued receive buffers, including a
+per-packet charge. Overflow terminates the instance rather than dropping stream
+data. Socket writes use the earlier of the caller's deadline and 10 seconds.
+The destination checks are address-based; enforce deployment-specific routing
+restrictions independently at the network boundary.
 
 No guest filesystem, environment, process, listener, or ambient socket API is
 provided. The host refuses to send packets anywhere but port 53 at addresses

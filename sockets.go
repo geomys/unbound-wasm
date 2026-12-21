@@ -99,9 +99,17 @@ func (s *instanceState) checkEgress(ip netip.Addr, port uint16) bool {
 	return true
 }
 
+// Bound receive queues across all sockets, independently of guest memory.
+// Charge a fixed overhead even for empty datagrams, and retain the whole
+// charge for a partially consumed TCP buffer until its backing store is free.
+const maxReceiveQueueBytes = 8 << 20
+
+var errReceiveQueueOverflow = errors.New("unbound: receive queue limit exceeded")
+
 type receivedPacket struct {
-	data []byte
-	from netip.AddrPort
+	charge int64
+	data   []byte
+	from   netip.AddrPort
 }
 
 type hostSocket struct {
@@ -260,6 +268,12 @@ func (s *instanceState) sockSendTo(ctx context.Context, id int32, ip netip.Addr,
 	var n int
 	var err error
 	remote := netip.AddrPortFrom(ip, uint16(port))
+	// Writes run synchronously inside guest calls. As with DialContext,
+	// impose a backstop even when the caller supplied no deadline.
+	deadline := time.Now().Add(10 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
 	if typ == socketUDP {
 		if udp == nil {
 			sock.mu.Lock()
@@ -270,12 +284,16 @@ func (s *instanceState) sockSendTo(ctx context.Context, id int32, ip netip.Addr,
 				return -wasiErrno(err)
 			}
 		}
-		n, err = udp.WriteToUDPAddrPort(data, remote)
+		if err = udp.SetWriteDeadline(deadline); err == nil {
+			n, err = udp.WriteToUDPAddrPort(data, remote)
+		}
 	} else {
 		if tcp == nil {
 			return -wasiEAGAIN
 		}
-		n, err = tcp.Write(data)
+		if err = tcp.SetWriteDeadline(deadline); err == nil {
+			n, err = tcp.Write(data)
+		}
 	}
 	if err != nil {
 		return -wasiErrno(err)
@@ -308,6 +326,8 @@ func (s *instanceState) sockRecv(m api.Module, id int32, ptr, capacity uint32, w
 		// A datagram is consumed whole: bytes past the caller's buffer are
 		// discarded, as recvfrom does. Only a TCP stream keeps its unread
 		// remainder for the next read.
+		s.queuedBytes.Add(-pkt.charge)
+		sock.queue[0] = receivedPacket{}
 		sock.queue = sock.queue[1:]
 	} else {
 		sock.queue[0].data = sock.queue[0].data[n:]
@@ -375,6 +395,9 @@ func (s *instanceState) sockClose(id int32) {
 }
 
 func (sock *hostSocket) listenUDPLocked() error {
+	if sock.closed {
+		return net.ErrClosed
+	}
 	if sock.udp != nil {
 		return nil
 	}
@@ -462,9 +485,20 @@ func (sock *hostSocket) readTCP(conn net.Conn) {
 
 func (sock *hostSocket) push(data []byte, from netip.AddrPort) {
 	sock.mu.Lock()
-	if !sock.closed {
-		sock.queue = append(sock.queue, receivedPacket{data: data, from: from})
+	if sock.closed {
+		sock.mu.Unlock()
+		return
 	}
+	charge := int64(cap(data)) + 64
+	if sock.state.queuedBytes.Add(charge) > maxReceiveQueueBytes {
+		sock.state.queuedBytes.Add(-charge)
+		sock.mu.Unlock()
+		// Never drop bytes from a TCP stream. Like event queue overflow,
+		// fail the instance, outside the lock that shutdown needs.
+		sock.state.fail(errReceiveQueueOverflow)
+		return
+	}
+	sock.queue = append(sock.queue, receivedPacket{data: data, from: from, charge: charge})
 	sock.mu.Unlock()
 	sock.state.enqueue(hostEvent{kind: eventIO, sid: sock.id, flags: ioRead})
 }
@@ -488,6 +522,10 @@ func (sock *hostSocket) close() {
 		return
 	}
 	sock.closed = true
+	for _, pkt := range sock.queue {
+		sock.state.queuedBytes.Add(-pkt.charge)
+	}
+	sock.queue = nil
 	udp, tcp := sock.udp, sock.tcp
 	sock.mu.Unlock()
 	if udp != nil {
