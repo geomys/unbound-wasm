@@ -55,8 +55,9 @@ type testAuthority struct {
 	// intercept, if set, runs on every query after the default reply is
 	// built. The returned deliveries replace the default one; nil or
 	// empty means drop the query.
-	intercept func(q parsedQuery, reply []byte) []delivery
-	queries   []parsedQuery // every query received, in order
+	intercept  func(q parsedQuery, reply []byte) []delivery
+	queries    []parsedQuery // every query received, in order (tests only)
+	queryCount int           // includes benchmarks, which do not retain the packets
 }
 
 func newTestAuthority(t testing.TB, root *testZone) *testAuthority {
@@ -83,6 +84,7 @@ func (a *testAuthority) handle(server netip.AddrPort, pkt []byte, tcp bool) []de
 	}
 	q.tcp = tcp
 	q.server = server.Addr()
+	a.queryCount++
 	_, bench := a.t.(*testing.B)
 	if !bench {
 		a.queries = append(a.queries, q)

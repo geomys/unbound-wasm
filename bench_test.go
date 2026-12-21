@@ -8,9 +8,12 @@ import (
 
 // BenchmarkResolver excludes compilation and the first instantiation. Each
 // iteration creates and closes an instance. SignedFull bypasses the template;
-// Batch resolves A, TXT and CAA together. The signed authority runs in-process.
+// Batch resolves A, TXT and CAA together. RepeatNX queries
+// the same missing name twice within one instance. The signed authority runs
+// in-process and supplies IPv4 glue only. queries/op counts all exchanges,
+// including priming, referrals, and DNSSEC lookups.
 func BenchmarkResolver(b *testing.B) {
-	for _, mode := range []string{"Instance", "SignedA", "SignedFull", "Batch"} {
+	for _, mode := range []string{"Instance", "SignedA", "SignedFull", "Batch", "RepeatNX"} {
 		b.Run(mode, func(b *testing.B) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
@@ -51,6 +54,13 @@ func BenchmarkResolver(b *testing.B) {
 					if err != nil || !r.Secure || !r.HaveData {
 						b.Fatal(r, err)
 					}
+				case "RepeatNX":
+					for range 2 {
+						r, err := i.Resolve(ctx, "missing.example.gotest.", TypeCAA)
+						if err != nil || !r.Secure || !r.NXDomain {
+							b.Fatal(r, err)
+						}
+					}
 				case "Batch":
 					rs, err := i.ResolveAll(ctx, qs)
 					if err != nil {
@@ -66,6 +76,7 @@ func BenchmarkResolver(b *testing.B) {
 					b.Fatal(err)
 				}
 			}
+			b.ReportMetric(float64(net.auth.queryCount)/float64(b.N), "queries/op")
 			if rt.zygote != nil {
 				b.ReportMetric(float64(len(rt.zygote.image)), "template-B")
 			}
