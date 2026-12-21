@@ -10,10 +10,13 @@ var embeddedModule []byte
 const moduleSHA256 = "7cf8b7ccfa707a28f6dc387d96b1612b6a8252490a2aeaa0531063d104381af2"
 
 // defaultCanonicalConfig is the resolver configuration, applied line by line
-// through ub_ctx_set_option. It matches Let's Encrypt's Unbound configuration
-// (https://unboundtest.com/conf) except for options that only apply to a
-// standalone daemon, with additions marked below. Notably, following Let's
-// Encrypt: caching is disabled so every answer is fetched fresh; 0x20 case
+// through ub_ctx_set_option. Based on Let's Encrypt's Unbound configuration
+// (https://unboundtest.com/conf). Cache positive and negative answers
+// briefly within each instance, including root NS, delegations and DNSKEYs.
+// Don't synthesize denials across names or serve stale data. Fetch
+// missing nameserver addresses on demand, retaining all five dependency
+// levels. Don't emit trust-anchor telemetry or interpret root key sentinel
+// names on behalf of downstream clients. As at Let's Encrypt, 0x20 case
 // randomization and the unwanted-reply threshold harden unsigned zones
 // against off-path spoofing; qname minimisation and harden-below-nxdomain
 // are off for compatibility with broken authoritative servers; and answers
@@ -32,10 +35,15 @@ harden-dnssec-stripped:=yes
 harden-below-nxdomain:=no
 use-caps-for-id:=yes
 cache-min-ttl:=0
-cache-max-ttl:=0
-cache-max-negative-ttl:=0
+cache-max-ttl:=60
+cache-max-negative-ttl:=60
 neg-cache-size:=0
+aggressive-nsec:=no
+serve-expired:=no
 prefetch:=no
+target-fetch-policy:=0 0 0 0 0
+trust-anchor-signaling:=no
+root-key-sentinel:=no
 unwanted-reply-threshold:=10000
 do-not-query-localhost:=yes
 val-clean-additional:=yes

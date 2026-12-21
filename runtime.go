@@ -264,12 +264,10 @@ func (r *Runtime) removeState(name string) {
 // its own memory, caches, and sockets.
 //
 // An Instance runs one Resolve or ResolveAll call at a time and is not safe
-// for concurrent use, except for [Instance.Close]. Related queries that
-// share a fate — such as one validation's A, AAAA, TXT, and CAA lookups —
-// belong in a single [Instance.ResolveAll] batch, which resolves them
-// concurrently in one sandbox. Independent resolutions belong on separate
-// Instances; answers are never cached, so every query is resolved fresh
-// either way.
+// for concurrent use, except for [Instance.Close]. Use [Instance.ResolveAll]
+// to resolve related queries concurrently. An Instance can reuse positive
+// and negative answers for up to 60 seconds. Use a new Instance for a lookup
+// that must not reuse cached results.
 type Instance struct {
 	runtime *Runtime
 	state   *instanceState
