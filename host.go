@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -157,62 +158,94 @@ func (s *instanceState) shutdown(err error) {
 // guest has, along with the restricted WASI module.
 func (r *Runtime) instantiateHostModules(ctx context.Context) error {
 	b := r.wazero.NewHostModuleBuilder("unbound_wasm")
-	export := func(name string, fn any) { b.NewFunctionBuilder().WithFunc(fn).Export(name) }
+	// Keep reflection out of the hot path. The ABI uses i32 arguments
+	// except for timer_stop, and returns at most one value in slot zero.
+	i32 := []api.ValueType{api.ValueTypeI32}
+	i64 := []api.ValueType{api.ValueTypeI64}
+	export := func(name string, params, results []api.ValueType, fn api.GoModuleFunc) {
+		b.NewFunctionBuilder().WithGoModuleFunction(fn, params, results).Export(name)
+	}
+	// Most imports take only i32s and return a signed i32 (often -errno).
+	exportI32 := func(name string, n int, fn func(context.Context, api.Module, []uint64) int32) {
+		export(name, slices.Repeat(i32, n), i32, func(ctx context.Context, m api.Module, s []uint64) {
+			s[0] = api.EncodeI32(fn(ctx, m, s))
+		})
+	}
 
-	export("sock_open", func(ctx context.Context, m api.Module, af, typ int32) int32 {
-		return r.state(m).sockOpen(af, typ)
+	exportI32("sock_open", 2, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.state(m).sockOpen(int32(s[0]), int32(s[1]))
 	})
-	export("sock_bind", func(ctx context.Context, m api.Module, sid, port int32) int32 {
-		return r.state(m).sockBind(ctx, sid, port)
+	exportI32("sock_bind", 2, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.state(m).sockBind(ctx, int32(s[0]), int32(s[1]))
 	})
-	export("sock_connect", r.hostSockConnect)
-	export("sock_send", r.hostSockSend)
-	export("sock_send_to", r.hostSockSendTo)
-	export("sock_recv", func(ctx context.Context, m api.Module, sid int32, ptr, cap uint32) int32 {
-		return r.state(m).sockRecv(m, sid, ptr, cap, false, 0, 0)
+	exportI32("sock_connect", 4, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.hostSockConnect(ctx, m, int32(s[0]), uint32(s[1]), uint32(s[2]), int32(s[3]))
 	})
-	export("sock_recv_from", func(ctx context.Context, m api.Module, sid int32, ptr, cap, ipOut, portOut uint32) int32 {
-		return r.state(m).sockRecv(m, sid, ptr, cap, true, ipOut, portOut)
+	exportI32("sock_send", 3, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.hostSockSend(ctx, m, int32(s[0]), uint32(s[1]), uint32(s[2]))
 	})
-	export("sock_error", func(ctx context.Context, m api.Module, sid int32) int32 {
-		return r.state(m).sockError(sid)
+	exportI32("sock_send_to", 6, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.hostSockSendTo(ctx, m, int32(s[0]), uint32(s[1]), uint32(s[2]), int32(s[3]), uint32(s[4]), uint32(s[5]))
 	})
-	export("sock_local_port", func(ctx context.Context, m api.Module, sid int32) int32 {
-		return r.state(m).sockLocalPort(sid)
+	exportI32("sock_recv", 3, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.state(m).sockRecv(m, int32(s[0]), uint32(s[1]), uint32(s[2]), false, 0, 0)
 	})
-	export("sock_close", func(ctx context.Context, m api.Module, sid int32) {
-		r.state(m).sockClose(sid)
+	exportI32("sock_recv_from", 5, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.state(m).sockRecv(m, int32(s[0]), uint32(s[1]), uint32(s[2]), true, uint32(s[3]), uint32(s[4]))
+	})
+	exportI32("sock_error", 1, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.state(m).sockError(int32(s[0]))
+	})
+	exportI32("sock_local_port", 1, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.state(m).sockLocalPort(int32(s[0]))
+	})
+	export("sock_close", i32, nil, func(ctx context.Context, m api.Module, s []uint64) {
+		r.state(m).sockClose(int32(s[0]))
 	})
 
-	export("timer_start", func(ctx context.Context, m api.Module, ms int32) int64 {
-		return int64(r.state(m).timerStart(ms))
+	export("timer_start", i32, i64, func(ctx context.Context, m api.Module, s []uint64) {
+		s[0] = r.state(m).timerStart(int32(s[0]))
 	})
-	export("timer_stop", func(ctx context.Context, m api.Module, tid int64) {
-		r.state(m).timerStop(uint64(tid))
+	export("timer_stop", i64, nil, func(ctx context.Context, m api.Module, s []uint64) {
+		r.state(m).timerStop(s[0])
 	})
-	export("now_wall_ms", func(ctx context.Context, m api.Module) int64 {
+	export("now_wall_ms", nil, i64, func(ctx context.Context, m api.Module, s []uint64) {
 		if h := r.state(m).replay; h != nil {
-			return h.nowWall().UnixMilli()
+			s[0] = api.EncodeI64(h.nowWall().UnixMilli())
+		} else {
+			s[0] = api.EncodeI64(time.Now().UnixMilli())
 		}
-		return time.Now().UnixMilli()
 	})
-	export("now_mono_ms", func(ctx context.Context, m api.Module) int64 {
+	export("now_mono_ms", nil, i64, func(ctx context.Context, m api.Module, s []uint64) {
 		if h := r.state(m).replay; h != nil {
-			return h.nowMono().Milliseconds()
+			s[0] = api.EncodeI64(h.nowMono().Milliseconds())
+		} else {
+			s[0] = api.EncodeI64(time.Since(monotonicStart).Milliseconds())
 		}
-		return time.Since(monotonicStart).Milliseconds()
 	})
 
-	export("entropy", r.hostEntropy)
-	export("crypto_supported", func(ctx context.Context, m api.Module, alg uint32) int32 {
-		return b2i(cryptoSupported(alg))
+	export("entropy", slices.Repeat(i32, 2), nil, func(ctx context.Context, m api.Module, s []uint64) {
+		r.hostEntropy(ctx, m, uint32(s[0]), uint32(s[1]))
 	})
-	export("crypto_verify", r.hostCryptoVerify)
-	export("crypto_digest", r.hostCryptoDigest)
-	export("nsec3_hash", r.hostNSEC3Hash)
+	exportI32("crypto_supported", 1, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return b2i(cryptoSupported(uint32(s[0])))
+	})
+	exportI32("crypto_verify", 7, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.hostCryptoVerify(ctx, m, uint32(s[0]), uint32(s[1]), uint32(s[2]), uint32(s[3]), uint32(s[4]), uint32(s[5]), uint32(s[6]))
+	})
+	exportI32("crypto_digest", 4, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.hostCryptoDigest(ctx, m, uint32(s[0]), uint32(s[1]), uint32(s[2]), uint32(s[3]))
+	})
+	exportI32("nsec3_hash", 6, func(ctx context.Context, m api.Module, s []uint64) int32 {
+		return r.hostNSEC3Hash(ctx, m, uint32(s[0]), uint32(s[1]), uint32(s[2]), uint32(s[3]), uint32(s[4]), uint32(s[5]))
+	})
 
-	export("log_msg", r.hostLogMsg)
-	export("abort_msg", r.hostAbortMsg)
+	export("log_msg", slices.Repeat(i32, 3), nil, func(ctx context.Context, m api.Module, s []uint64) {
+		r.hostLogMsg(ctx, m, int32(s[0]), uint32(s[1]), uint32(s[2]))
+	})
+	export("abort_msg", slices.Repeat(i32, 3), nil, func(ctx context.Context, m api.Module, s []uint64) {
+		r.hostAbortMsg(ctx, m, int32(s[0]), uint32(s[1]), uint32(s[2]))
+	})
 
 	if _, err := b.Instantiate(ctx); err != nil {
 		return err
