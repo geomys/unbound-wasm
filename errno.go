@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"syscall"
 )
 
@@ -75,7 +76,7 @@ func wasiErrno(err error) int32 {
 			return wasiEIO
 		}
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
 		return wasiETIMEDOUT
 	}
 	if errors.Is(err, net.ErrClosed) {
