@@ -25,10 +25,13 @@ defer cancel()
 result, err := inst.Resolve(queryCtx, "example.com.", unbound.TypeA)
 ```
 
-`Instance.ResolveAll` resolves a batch of related queries — such as one
-validation's A, AAAA, TXT, and CAA lookups — concurrently on one instance.
+`Instance.ResolveAll` resolves related queries concurrently in one instance.
+Each instance starts with an empty cache and primes the root on demand.
+It can reuse positive and negative answers, delegations, and DNSKEYs for up
+to 60 seconds, respecting shorter TTLs, including zero. Use a new instance
+when a lookup must not reuse cached results.
 
-The first instance warms up a template whose memory image later instances
+The first instance warms up an offline template whose memory image later instances
 start from as a copy-on-write mapping, so instances are created in
 microseconds and physically share all untouched pages. Isolation is
 unaffected: every instance still has its own memory, sockets, and caches.
@@ -75,7 +78,7 @@ provided. The host refuses to send packets anywhere but port 53 at addresses
 outside the private and special-purpose ranges (the same list as Let's
 Encrypt's Unbound configuration, plus the NAT64 and 6to4 translation
 prefixes), so a compromised guest cannot probe internal networks. The guest
-configuration mirrors Let's Encrypt's: no caching, 0x20 case randomization,
+configuration borrows from Let's Encrypt's: 0x20 case randomization,
 private-address scrubbing, and strict signature validity times. Hosts are
 expected to have working IPv6, like Let's Encrypt's resolvers; on
 development machines without it, set `UNBOUND_WASM_DISABLE_IPV6=1` or

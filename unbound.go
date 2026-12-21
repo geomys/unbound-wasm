@@ -38,8 +38,7 @@ type Result struct {
 	// NXDomain reports whether the name was denied to exist.
 	NXDomain bool
 	// AnswerPacket is the full DNS answer message, in wire format.
-	// Its record TTLs are clamped to zero by the resolver configuration,
-	// which disables caching.
+	// Record TTLs reflect the remaining cache lifetime and can be nonzero.
 	AnswerPacket []byte
 
 	addrs []netip.Addr
@@ -174,8 +173,8 @@ type Config struct {
 	// RootHints overrides the built-in root name server addresses, for
 	// deployments that need to track root server renumberings ahead of a
 	// package update. Each entry is a literal, public unicast IPv4 or
-	// IPv6 address; the current root server set is fetched and validated
-	// from those addresses when an Instance first resolves.
+	// IPv6 address. Each Instance uses these addresses to fetch the current
+	// root server set on its first resolution.
 	RootHints []string
 	// Log, if not nil, receives resolver log output.
 	Log *slog.Logger
