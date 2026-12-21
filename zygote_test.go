@@ -2,6 +2,7 @@ package unbound
 
 import (
 	"context"
+	"maps"
 	"net/netip"
 	"strings"
 	"testing"
@@ -96,6 +97,13 @@ func TestZygoteWarmupDeterminism(t *testing.T) {
 	c := warmImage(t, wall.Add(1000*24*time.Hour), 27*time.Hour)
 
 	entropy := diffPositions(t, a, b)
+	// Two random bytes match with probability 1/256. With 20 bytes,
+	// the first comparison misses at least one position about 7.5% of
+	// the time. Resample at the original clock before attributing any
+	// differences to time. Never use the shifted image to infer entropy.
+	for retries := 0; retries < 3 && len(entropy) < entropyStateBytes; retries++ {
+		maps.Copy(entropy, diffPositions(t, a, warmImage(t, wall, time.Hour)))
+	}
 	if len(entropy) > entropyStateBytes {
 		t.Errorf("warmup stored %d entropy-derived bytes, expected at most %d (hash seed + cookie secret): update reseed for the new state",
 			len(entropy), entropyStateBytes)
