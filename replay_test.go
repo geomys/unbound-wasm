@@ -50,7 +50,7 @@ type delivery struct {
 
 // A testAuthority serves a set of zones, one server address per zone.
 type testAuthority struct {
-	t     *testing.T
+	t     testing.TB
 	zones map[netip.Addr]*testZone
 	// intercept, if set, runs on every query after the default reply is
 	// built. The returned deliveries replace the default one; nil or
@@ -59,7 +59,7 @@ type testAuthority struct {
 	queries   []parsedQuery // every query received, in order
 }
 
-func newTestAuthority(t *testing.T, root *testZone) *testAuthority {
+func newTestAuthority(t testing.TB, root *testZone) *testAuthority {
 	a := &testAuthority{t: t, zones: make(map[netip.Addr]*testZone)}
 	var walk func(*testZone)
 	walk = func(z *testZone) {
@@ -83,16 +83,21 @@ func (a *testAuthority) handle(server netip.AddrPort, pkt []byte, tcp bool) []de
 	}
 	q.tcp = tcp
 	q.server = server.Addr()
-	a.queries = append(a.queries, q)
+	_, bench := a.t.(*testing.B)
+	if !bench {
+		a.queries = append(a.queries, q)
+	}
 	z := a.zones[server.Addr()]
 	if z == nil {
 		a.t.Errorf("query for unknown server %v: %s %d", server, q.qname, q.qtype)
 		return nil
 	}
 	resp := answerZone(z, q.qname, q.qtype)
-	a.t.Logf("authority %s (%s): %s %d %s→ rcode %d, %d an, %d ns, %d ar",
-		server.Addr(), z.name, q.qname, q.qtype, map[bool]string{true: "tcp ", false: ""}[tcp],
-		resp.rcode, len(resp.answer), len(resp.authority), len(resp.additional))
+	if !bench {
+		a.t.Logf("authority %s (%s): %s %d %s→ rcode %d, %d an, %d ns, %d ar",
+			server.Addr(), z.name, q.qname, q.qtype, map[bool]string{true: "tcp ", false: ""}[tcp],
+			resp.rcode, len(resp.answer), len(resp.authority), len(resp.additional))
+	}
 	reply := encodeReply(q, resp)
 	if a.intercept != nil {
 		return a.intercept(q, reply)
@@ -395,7 +400,7 @@ func encodeReply(q parsedQuery, resp response) []byte {
 // Instance.Resolve — real timers on the wall clock, which need the mutex
 // because they fire on their own goroutines.
 type replayNet struct {
-	t        *testing.T
+	t        testing.TB
 	auth     *testAuthority
 	elapsed  time.Duration
 	realTime bool
@@ -412,7 +417,7 @@ type replayTimer struct {
 	state    *instanceState
 }
 
-func newReplayNet(t *testing.T, auth *testAuthority) *replayNet {
+func newReplayNet(t testing.TB, auth *testAuthority) *replayNet {
 	return &replayNet{t: t, auth: auth, start: time.Now(),
 		timers:  make(map[uint64]*replayTimer),
 		real:    make(map[uint64]*time.Timer),
