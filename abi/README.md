@@ -106,7 +106,7 @@ data — is derived by the host from the answer packet.
 
 The reference host implements only `clock_time_get`, `random_get`, `fd_write`
 for stdout/stderr, `proc_exit`, `environ_sizes_get`, and `environ_get`.
-Unimplemented functions are not linked; modules requesting them fail
+Some libc imports are linked to stubs that return ENOSYS; unknown imports fail
 instantiation. No filesystem, arguments, environment, or polling capability is
 provided.
 

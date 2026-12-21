@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/rand/v2"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,13 +30,26 @@ func TestEmbeddedModuleABIShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Pin individual capabilities, not just the two namespaces. Some WASI
+	// imports are denial stubs. Review each new import before adding it.
+	allowed := map[string][]string{
+		"unbound_wasm": strings.Fields(`now_wall_ms now_mono_ms entropy timer_stop timer_start
+			sock_open sock_close sock_bind sock_connect sock_send sock_send_to sock_recv sock_recv_from
+			sock_error nsec3_hash crypto_digest crypto_supported crypto_verify`),
+		"wasi_snapshot_preview1": strings.Fields(`clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags
+			fd_prestat_get fd_prestat_dir_name fd_read fd_seek fd_sync fd_write path_open path_rename
+			path_unlink_file poll_oneoff proc_exit environ_get environ_sizes_get`),
+	}
+	if len(compiled.ImportedMemories()) != 0 {
+		t.Fatal("guest must define its own memory")
+	}
 	for _, def := range compiled.ImportedFunctions() {
 		module, name, _ := def.Import()
-		if module != "unbound_wasm" && module != "wasi_snapshot_preview1" {
+		if !slices.Contains(allowed[module], name) {
 			t.Fatalf("unexpected import %s.%s", module, name)
 		}
 	}
-	for _, name := range []string{"unbound_wasm_abi_version", "alloc", "dealloc", "init", "resolve_start", "io_ready", "timer_fired", "result_get", "resolve_cancel"} {
+	for _, name := range []string{"unbound_wasm_abi_version", "alloc", "dealloc", "init", "_initialize", "warmup", "reseed", "resolve_start", "io_ready", "timer_fired", "result_get", "resolve_cancel"} {
 		if _, ok := compiled.ExportedFunctions()[name]; !ok {
 			t.Errorf("missing export %s", name)
 		}
